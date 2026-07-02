@@ -375,6 +375,27 @@ export const SEARCH_PARAM_ML_PROMPT_KEY = 'ttc-prompt'
 export const NUMBER_OF_ENGINE_RETRIES = 5
 
 /**
+ * How long to wait for a WebRTC peer connection in the "disconnected" state to
+ * recover on its own before tearing it down and starting a full reconnect.
+ *
+ * Per the WebRTC spec, "disconnected" is a soft, often transient state (a brief
+ * network or CPU hiccup) that commonly returns to "connected" without any
+ * intervention. Reacting to it immediately turns recoverable blips into the
+ * user-visible "Lost Connection to Engine. Retrying Attempt N/5" loop, so we
+ * give it a short grace window first. "failed"/"closed" are terminal and are
+ * still handled immediately.
+ */
+export const PEER_CONNECTION_DISCONNECTED_GRACE_MS = 4_000
+
+/**
+ * Backoff applied between engine reconnect attempts. Reconnecting back-to-back
+ * with no delay can prolong the churn when the underlying link is briefly flaky,
+ * so we wait a little longer after each failed attempt (capped).
+ */
+export const RECONNECT_BACKOFF_BASE_MS = 1_000
+export const RECONNECT_BACKOFF_MAX_MS = 8_000
+
+/**
  *Global timeout on pending commands, it will be bad if we hit this case.
  */
 export const PENDING_COMMAND_TIMEOUT = 60_000

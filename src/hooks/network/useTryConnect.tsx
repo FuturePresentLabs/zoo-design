@@ -2,7 +2,11 @@ import type { useAppState } from '@src/AppState'
 import type { SceneInfra } from '@src/clientSideScene/sceneInfra'
 import type { KclManager } from '@src/lang/KclManager'
 import { useSingletons } from '@src/lib/boot'
-import { NUMBER_OF_ENGINE_RETRIES } from '@src/lib/constants'
+import {
+  NUMBER_OF_ENGINE_RETRIES,
+  RECONNECT_BACKOFF_BASE_MS,
+  RECONNECT_BACKOFF_MAX_MS,
+} from '@src/lib/constants'
 import { EngineDebugger } from '@src/lib/debugger'
 import { resetCameraPosition } from '@src/lib/resetCameraPosition'
 import type RustContext from '@src/lib/rustContext'
@@ -288,7 +292,23 @@ async function tryConnecting({
             }
             return reject(e)
           }
-          attempt().catch(reportRejection)
+          // Back off before retrying. Reconnecting with zero delay hammers a
+          // link that may only be briefly flaky and prolongs the churn; wait a
+          // little longer after each failed attempt (capped).
+          const backoffMs = Math.min(
+            RECONNECT_BACKOFF_MAX_MS,
+            RECONNECT_BACKOFF_BASE_MS *
+              2 ** (numberOfConnectionAttempts.current - 1)
+          )
+          EngineDebugger.addLog({
+            label: 'useTryConnect.tsx',
+            message: `Backing off ${backoffMs}ms before reconnect attempt ${
+              numberOfConnectionAttempts.current + 1
+            }/${NUMBER_OF_ENGINE_RETRIES}`,
+          })
+          setTimeout(() => {
+            attempt().catch(reportRejection)
+          }, backoffMs)
           if (toastId) {
             toast.error(
               `Engine connection lost, reconnecting... Attempt ${numberOfConnectionAttempts.current}/${NUMBER_OF_ENGINE_RETRIES}.`,

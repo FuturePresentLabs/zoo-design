@@ -2,6 +2,7 @@ import {
   type ClientMetrics,
   type WebSocketRequest,
 } from '@kittycad/lib/dist/types/src'
+import { PEER_CONNECTION_DISCONNECTED_GRACE_MS } from '@src/lib/constants'
 import { EngineDebugger } from '@src/lib/debugger'
 import { markOnce } from '@src/lib/performance'
 import { reportRejection } from '@src/lib/trap'
@@ -156,6 +157,20 @@ export function createOnConnectionStateChange({
   connection: Connection
   tearDownManager: (options?: ManagerTearDown) => void
 }) {
+  // WebRTC's "disconnected" state is frequently transient: a brief network or
+  // CPU blip can trigger it, and it commonly recovers to "connected" on its own
+  // within a few seconds. We therefore don't tear down immediately on
+  // "disconnected" — we wait out a grace window and only tear down if the
+  // connection hasn't recovered by then. "failed"/"closed" are terminal and are
+  // still handled immediately.
+  let disconnectedGraceTimer: ReturnType<typeof setTimeout> | undefined
+  const clearDisconnectedGraceTimer = () => {
+    if (disconnectedGraceTimer !== undefined) {
+      clearTimeout(disconnectedGraceTimer)
+      disconnectedGraceTimer = undefined
+    }
+  }
+
   // https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnection/connectionstatechange_event
   // Event type: generic Event type...
   const onConnectionStateChange = (event: any) => {
@@ -169,6 +184,9 @@ export function createOnConnectionStateChange({
       // From what I understand, only after have we done the ICE song and
       // dance is it safest to connect the video tracks / stream
       case 'connected':
+        // If we were waiting out a "disconnected" blip, the connection just
+        // recovered on its own — cancel the pending teardown.
+        clearDisconnectedGraceTimer()
         dispatchEvent(
           new CustomEvent(EngineConnectionEvents.NewTrack, {
             detail: { conn: connection, mediaStream: connection.mediaStream },
@@ -178,14 +196,37 @@ export function createOnConnectionStateChange({
       case 'connecting':
         break
       case 'failed':
+        clearDisconnectedGraceTimer()
         dispatchEvent(new CustomEvent(EngineConnectionEvents.Offline, {}))
         tearDownManager({ peerConnectionFailed: true })
         break
-      case 'disconnected':
-        dispatchEvent(new CustomEvent(EngineConnectionEvents.Offline, {}))
-        tearDownManager({ peerConnectionDisconnected: true })
+      case 'disconnected': {
+        // Give the connection a chance to recover before tearing down. If a
+        // grace window is already pending, don't stack another.
+        if (disconnectedGraceTimer !== undefined) {
+          break
+        }
+        const peerConnection = event.target
+        disconnectedGraceTimer = setTimeout(() => {
+          disconnectedGraceTimer = undefined
+          // Only tear down if we're still stuck in "disconnected". If it moved
+          // on to connecting/connected the relevant handler takes over, and
+          // "failed" already tore down.
+          if (peerConnection?.connectionState !== 'disconnected') {
+            return
+          }
+          EngineDebugger.addLog({
+            label: 'onConnectionStateChange',
+            message:
+              'disconnected grace window elapsed without recovery, tearing down',
+          })
+          dispatchEvent(new CustomEvent(EngineConnectionEvents.Offline, {}))
+          tearDownManager({ peerConnectionDisconnected: true })
+        }, PEER_CONNECTION_DISCONNECTED_GRACE_MS)
         break
+      }
       case 'closed':
+        clearDisconnectedGraceTimer()
         dispatchEvent(new CustomEvent(EngineConnectionEvents.Offline, {}))
         tearDownManager({ peerConnectionClosed: true })
         break
